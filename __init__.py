@@ -343,6 +343,8 @@ def cmd_install_engine(args: Any) -> int:
         confirm=_ask,
         no_shortcut=bool(getattr(args, "no_shortcut", False)),
     )
+    if not res.get("engine_path_saved", True):
+        return 1  # the exact `hermes config set` command was already printed
     print(f"Installed {res['tag']} ({res['sha256'][:12]}). Start the world with: hermes 3d up")
     return 0
 

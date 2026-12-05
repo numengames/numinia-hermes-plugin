@@ -97,16 +97,16 @@ def yaml_getter(home: Path) -> Getter:
     """
     settings: dict[str, Any] = {}
     path = home / "config.yaml"
-    import yaml  # ships with Hermes
+    from .yamlread import YAMLError, safe_load
 
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = safe_load(path.read_text(encoding="utf-8")) or {}
         entry = ((data.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}
         raw = entry.get("settings")
         settings = raw if isinstance(raw, dict) else {}
     except FileNotFoundError:
         pass
-    except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, AttributeError, YAMLError) as exc:
         logger.warning("cannot read plugin settings from %s (%s); using defaults", path, type(exc).__name__)
 
     def get(key: str, default: Any = None) -> Any:

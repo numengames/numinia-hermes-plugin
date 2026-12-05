@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -30,6 +31,25 @@ REAL_WHICH = installer.shutil.which
 def no_real_hermes(monkeypatch):
     """Never let a test reach a `hermes` found on the developer's PATH (it could be a real install)."""
     monkeypatch.setattr(installer.shutil, "which", lambda n: None if n == "hermes" else REAL_WHICH(n))
+
+
+@pytest.fixture()
+def fake_config_set(monkeypatch):
+    """Stands in for a real `hermes config set` (the only writer of config.yaml): edits the YAML the way core would."""
+
+    def fake_run(argv, *a, env=None, **k):
+        assert argv[1:3] == ["config", "set"]
+        path = Path(env["HERMES_HOME"]) / "config.yaml"
+        data = yaml.safe_load(path.read_text()) if path.exists() else {}
+        node = data
+        for part in argv[3].split(".")[:-1]:
+            node = node.setdefault(part, {})
+        node[argv[3].split(".")[-1]] = argv[4]
+        path.write_text(yaml.safe_dump(data))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(installer.shutil, "which", lambda n: "/fake/hermes" if n == "hermes" else REAL_WHICH(n))
+    monkeypatch.setattr(installer.subprocess, "run", fake_run)
 
 
 def run_install(home, lock, rel, **kw):
@@ -115,7 +135,7 @@ def test_url_must_be_https_or_loopback_http(hermes_home, tmp_path):
 
 
 # ---- the good path -----------------------------------------------------------------------------------------------------
-def test_full_flow_downloads_verifies_unpacks_and_saves_engine_path(hermes_home, tmp_path):
+def test_full_flow_downloads_verifies_unpacks_and_saves_engine_path(hermes_home, tmp_path, fake_config_set):
     lines: list[str] = []
     with FakeRelease(good_asset()) as rel:
         res = run_install(hermes_home, rel.lock(tmp_path), rel, out=lambda *a, **k: lines.append(" ".join(map(str, a))))
@@ -437,17 +457,16 @@ def test_root_is_refused_before_anything_else(hermes_home, tmp_path):
 
 
 # ---- settings written -----------------------------------------------------------------------------------------------------
-def test_config_yaml_keeps_other_settings_and_gets_a_backup(hermes_home, tmp_path):
-    (hermes_home / "config.yaml").write_text(
-        "model:\n  default: x\nplugins:\n  entries:\n    hermes-3d:\n      settings:\n        publish_cron: true\n    other:\n      enabled: true\n"
-    )
+def test_without_hermes_config_yaml_is_never_edited_and_the_command_is_printed(hermes_home, tmp_path):
+    text = "# my notes\nmodel:\n  default: x\nplugins:\n  entries:\n    other:\n      enabled: true\n"
+    (hermes_home / "config.yaml").write_text(text)
+    said: list[str] = []
     with FakeRelease(good_asset()) as rel:
-        run_install(hermes_home, rel.lock(tmp_path), rel)
-    data = yaml.safe_load((hermes_home / "config.yaml").read_text())
-    assert data["model"] == {"default": "x"} and data["plugins"]["entries"]["other"] == {"enabled": True}
-    st = data["plugins"]["entries"]["hermes-3d"]["settings"]
-    assert st["publish_cron"] is True and st["engine_path"].endswith(rel.sha256[:12])
-    assert (hermes_home / "config.yaml.hermes-3d-backup").is_file()
+        res = run_install(hermes_home, rel.lock(tmp_path), rel, out=lambda *a, **k: said.append(" ".join(map(str, a))))
+    assert (hermes_home / "config.yaml").read_text() == text  # byte for byte: comments kept, no key added
+    assert not list(hermes_home.glob("config.yaml.hermes-3d-*"))  # no backup or temp file either
+    assert res["engine_path_saved"] is False
+    assert any(installer.set_engine_command(Path(res["engine_path"])) in line for line in said)
 
 
 def test_broken_config_yaml_is_found_before_downloading(hermes_home, tmp_path):
@@ -476,12 +495,30 @@ def test_engine_path_goes_through_hermes_config_set_when_hermes_is_on_the_path(h
     assert calls[0][3] == "plugins.entries.hermes-3d.settings.engine_path"
 
 
-def test_hermes_config_set_failing_falls_back_to_the_yaml_edit(hermes_home, tmp_path, monkeypatch):
+def test_hermes_config_set_failing_prints_the_exact_command_and_touches_nothing(hermes_home, tmp_path, monkeypatch):
     monkeypatch.setattr(installer.shutil, "which", lambda n: "/fake/hermes" if n == "hermes" else REAL_WHICH(n))
     monkeypatch.setattr(installer.subprocess, "run", lambda argv, *a, **k: subprocess.CompletedProcess(argv, 1, "", "boom"))
+    said: list[str] = []
     with FakeRelease(good_asset()) as rel:
-        res = run_install(hermes_home, rel.lock(tmp_path), rel)
-    assert S.Hermes3DSettings.from_yaml(hermes_home).engine_path == Path(res["engine_path"])
+        res = run_install(hermes_home, rel.lock(tmp_path), rel, out=lambda *a, **k: said.append(" ".join(map(str, a))))
+    assert res["engine_path_saved"] is False and not (hermes_home / "config.yaml").exists()
+    cmd = installer.set_engine_command(Path(res["engine_path"]))
+    assert cmd.startswith("hermes config set plugins.entries.hermes-3d.settings.engine_path ")
+    assert any(cmd in line for line in said)
+
+
+def test_shipped_code_reads_yaml_only_through_hermes_core():
+    """No undeclared PyYAML import and no direct write of config.yaml anywhere in the shipped tree."""
+    root = Path(installer.__file__).resolve().parent.parent
+    shipped = [p for p in root.rglob("*.py") if not ({"tests", "tools", ".venv"} & set(p.relative_to(root).parts))]
+    offenders = []
+    for p in shipped:
+        text = p.read_text(encoding="utf-8")
+        if re.search(r"^\s*(import yaml|from yaml import)", text, re.M) and p.name != "yamlread.py":
+            offenders.append(str(p.relative_to(root)))
+        if "safe_dump" in text or "config.yaml.hermes-3d" in text:
+            offenders.append(f"{p.relative_to(root)} writes config.yaml")
+    assert offenders == []
 
 
 def test_save_setting_false_leaves_config_alone(hermes_home, tmp_path):
@@ -582,7 +619,7 @@ def test_cli_without_a_terminal_refuses_instead_of_assuming_yes(hermes_home, tmp
     assert "--yes" in capsys.readouterr().err
 
 
-def test_cli_happy_path_end_to_end(hermes_home, tmp_path, monkeypatch, capsys):
+def test_cli_happy_path_end_to_end(hermes_home, tmp_path, monkeypatch, capsys, fake_config_set):
     mod = load_entry()
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     with FakeRelease(good_asset()) as rel:

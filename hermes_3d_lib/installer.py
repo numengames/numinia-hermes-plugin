@@ -475,22 +475,33 @@ def extract_asset(asset: Path, root: Path) -> dict[str, int]:
 # ---- settings ----------------------------------------------------------------------------------------------------------
 def _preflight_config(home: Path) -> None:
     """A broken config.yaml is found BEFORE downloading anything."""
-    import yaml
+    from .yamlread import YAMLError, safe_load
 
     path = home / "config.yaml"
     if path.exists():
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, ValueError, yaml.YAMLError):
+            data = safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, YAMLError):
             raise InstallError(f"{path} is not valid YAML; fix it first (nothing was downloaded)") from None
         if not isinstance(data, dict):
             raise InstallError(f"{path} is not a YAML mapping; fix it first (nothing was downloaded)")
 
 
-def set_engine_path(home: Path, engine_path: Path) -> str:
-    """Write ``engine_path`` into the plugin settings. Returns how: ``hermes config set`` or ``yaml``."""
+def set_engine_command(engine_path: Path) -> str:
+    """The exact command that saves ``engine_path``, for the user to run when the plugin could not."""
+    return f"hermes config set {SETTING_KEY} {shlex.quote(str(engine_path))}"
+
+
+def set_engine_path(home: Path, engine_path: Path) -> bool:
+    """Save ``engine_path`` through ``hermes config set``, the only writer of ``config.yaml``.
+
+    The plugin never edits ``config.yaml`` itself: that file holds secrets and Hermes owns it. Returns False when
+    ``hermes`` is not on the PATH or the command fails; the caller then prints :func:`set_engine_command`.
+    """
     hermes = shutil.which("hermes")
-    if hermes:
+    if not hermes:
+        return False
+    try:
         res = subprocess.run(
             [hermes, "config", "set", SETTING_KEY, str(engine_path)],
             env=_env({"HERMES_HOME": str(home)}),
@@ -499,25 +510,9 @@ def set_engine_path(home: Path, engine_path: Path) -> str:
             timeout=60,
             check=False,
         )
-        if res.returncode == 0:
-            return "hermes config set"
-    import yaml
-
-    path = home / "config.yaml"
-    data: dict[str, Any] = {}
-    mode = 0o600
-    if path.exists():
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        mode = path.stat().st_mode & 0o777
-        shutil.copy2(path, home / "config.yaml.hermes-3d-backup")
-    entry = data.setdefault("plugins", {}).setdefault("entries", {}).setdefault(S.PLUGIN_ID, {})
-    entry.setdefault("settings", {})["engine_path"] = str(engine_path)
-    tmp = path.with_name("config.yaml.hermes-3d-tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        yaml.safe_dump(data, fh, sort_keys=False, allow_unicode=True)
-    os.replace(tmp, path)
-    return "yaml"
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0
 
 
 # ---- shortcuts ------------------------------------------------------------------------------------------------------------
@@ -622,8 +617,13 @@ def install_engine(
             raise fail("NOT_CONFIRMED", "Not confirmed, so nothing was downloaded.")
         _fetch_and_unpack(lock, url, root, dest, out, on_step, progress)
     seconds = round(time.monotonic() - t0, 1)
-    how = set_engine_path(home, dest) if save_setting else "not saved"
-    out(f"Saved engine_path: {dest} (via {how})." if save_setting else f"Engine at {dest}.")
+    saved = set_engine_path(home, dest) if save_setting else False
+    if not save_setting:
+        out(f"Engine at {dest}.")
+    elif saved:
+        out(f"Saved engine_path: {dest} (via hermes config set).")
+    else:
+        out(f"Engine at {dest}, but engine_path could not be saved. Run: {set_engine_command(dest)}")
     shortcut = None
     if not no_shortcut:
         hermes_bin = shutil.which("hermes") or "hermes"
@@ -638,6 +638,7 @@ def install_engine(
         "seconds": seconds,
         "size_mb": _size_mb(dest),
         "shortcut": str(shortcut) if shortcut else None,
+        "engine_path_saved": saved,
     }
 
 
