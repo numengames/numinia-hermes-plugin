@@ -577,10 +577,19 @@ def first_run(
                 no_shortcut=True,
                 on_step=on_step,
                 progress=ui.advance,
+                save_setting=False,
             )
             if res["reused"]:
                 ui.ok("Engine", f"{lock.tag} already installed")
             ui.plain(f"    in {res['engine_path']}", dim=True)
+            # engine_path is saved by the same `hermes config set` setter as every other key below.
+            if not setter(installer.SETTING_KEY, res["engine_path"]):
+                ui.fail(
+                    "Settings",
+                    "could not write: engine_path",
+                    installer.set_engine_command(Path(res["engine_path"])),
+                )
+                return 1
 
         label = "Settings"
         todo = dict(changes)

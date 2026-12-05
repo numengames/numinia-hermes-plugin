@@ -8,6 +8,18 @@ SPDX-License-Identifier: CC-BY-4.0
 Format: [Keep a Changelog](https://keepachangelog.com), versions follow [SemVer](https://semver.org).
 
 
+## [0.8.4] - 2026-12-05
+
+### Fixed
+- YAML is read only through Hermes core (`hermes_yaml.safe_load`, in the new `hermes_3d_lib/yamlread.py`): the plugin
+  imported PyYAML without declaring it, so on a stock install the bridge, `install-engine`/`setup` and the dashboard routes
+  could fail with ImportError and the scan returned empty sections. Catalog review of 0.8.3.
+- The plugin never writes `config.yaml` itself. `engine_path` is saved only through `hermes config set`; when `hermes` is
+  not on the PATH or the command fails, `install-engine` prints the exact command to run and exits non-zero, and
+  `hermes 3d setup` stops at Settings with the same command. The old fallback that rewrote the file (and dropped its
+  comments) is gone. Catalog review of 0.8.3.
+- A type error in the English zone names of a fresh world (`mypy` gate).
+
 ## [0.8.3] - 2026-11-11
 
 ### Fixed

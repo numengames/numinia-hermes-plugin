@@ -309,7 +309,7 @@ def seed_english(world: Path) -> bool:
     changed = False
     zonas = data.get("zonas")
     for zone in zonas if isinstance(zonas, list) else []:
-        words = ENGLISH_ZONES.get(zone.get("id")) if isinstance(zone, dict) else None
+        words = ENGLISH_ZONES.get(str(zone.get("id"))) if isinstance(zone, dict) else None
         if words and (zone.get("nombre"), zone.get("cartel")) != words:
             zone["nombre"], zone["cartel"] = words
             changed = True

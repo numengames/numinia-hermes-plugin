@@ -41,18 +41,13 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from . import yamlread
 from .crontable import clean_text
 from .logsafe import fit_title, redact_title
 
 logger = logging.getLogger("hermes_3d.scan")
 
-try:
-    import yaml as _yaml
-
-    _YAML_ERRORS: tuple[type[BaseException], ...] = (_yaml.YAMLError,)
-except ImportError:  # pragma: no cover - PyYAML ships with Hermes
-    _yaml = None  # type: ignore[assignment]
-    _YAML_ERRORS = ()
+_YAML_ERRORS: tuple[type[BaseException], ...] = yamlread.YAML_ERRORS
 
 # What reading Hermes' own files can legitimately fail with. Anything else is a bug and must surface (_guard logs it).
 _EXPECTED: tuple[type[BaseException], ...] = (
@@ -125,9 +120,7 @@ def _open_ro(path: Path) -> sqlite3.Connection:
 
 def _read_yaml(path: Path) -> dict[str, Any]:
     try:
-        import yaml  # core dependency of Hermes
-
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yamlread.safe_load(path.read_text(encoding="utf-8")) or {}
     except _EXPECTED_YAML:  # unreadable config = no info, not a crash
         return {}
     return data if isinstance(data, dict) else {}
@@ -342,9 +335,7 @@ def _front_matter(path: Path) -> dict[str, Any]:
         return {}
     block = head[3:].split("\n---", 1)[0]
     try:
-        import yaml
-
-        data = yaml.safe_load(block)
+        data = yamlread.safe_load(block)
     except _EXPECTED_YAML:
         return {}
     return data if isinstance(data, dict) else {}
